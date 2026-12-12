@@ -1,0 +1,47 @@
+/*
+ * QuakeBB -- Java ME source port of id Software's WinQuake.
+ * Copyright (C) 1996-1997 Id Software, Inc.
+ * GPL-2.0-or-later, without warranty. See gnu.txt in the original tree.
+ */
+package quakebb;
+
+import java.io.RandomAccessFile;
+/** Host-only acceptance tests using the original 1.06 progs, not bundled assets. */
+public class QVMTest {
+    static void check(boolean ok,String reason){if(!ok)throw new RuntimeException(reason);}
+    static byte[] lump(String pak,String what)throws Exception{
+        RandomAccessFile f=new RandomAccessFile(pak,"r");
+        try{
+            byte[] b=new byte[64];f.readFully(b,0,12);
+            check(new String(b,0,4,"ASCII").equals("PACK"),"invalid pak");
+            int n=QuakeVM.le(b,8)/64;f.seek(QuakeVM.le(b,4));
+            while(n-->0){
+                f.readFully(b);
+                int m=0;while(m<56&&b[m]!=0)m++;
+                if(what.equals(new String(b,0,m,"ASCII"))){
+                    byte[] dat=new byte[QuakeVM.le(b,60)];f.seek(QuakeVM.le(b,56));
+                    f.readFully(dat);return dat;
+                }
+            }
+            throw new RuntimeException(what+" missing");
+        }finally{f.close();}
+    }
+    public static void main(String[] args)throws Exception{
+        byte[] data=lump(args[0],"progs.dat");
+        QuakeVM vm=new QuakeVM(data);
+        System.out.println("progs.dat "+data.length+" bytes, "+vm.numStatements+" statements, "+vm.numFunctions+" functions, "+vm.stride+" edict cells");
+        check(vm.global("self")==28&&vm.field("health")==48&&vm.field("nextthink")==46,"ABI");
+        vm.execute("SetNewParms");
+        check(vm.f(43)==4097&&vm.f(44)==100&&vm.f(46)==25&&vm.f(50)==1,"SetNewParms");
+        vm.set(4,-1081);vm.execute("anglemod");check(vm.f(1)==359,"anglemod -1081");
+        vm.set(4,1081);vm.execute("anglemod");check(vm.f(1)==1,"anglemod 1081");
+        vm.set(31,1.25f);vm.globals[28]=1;vm.execute("player_pain2");
+        check(QuakeVM.val(vm.entities[vm.stride+30])==36&&QuakeVM.val(vm.entities[vm.stride+46])==1.35f&&vm.entities[vm.stride+44]==vm.function("player_pain3"),"STATE");
+        vm.execute(vm.entities[vm.stride+44]);check(QuakeVM.val(vm.entities[vm.stride+30])==37,"STATE callback");
+        vm.reset();check(vm.entities[vm.stride+30]==0&&vm.f(44)==0,"reset");
+        data[4]=0;
+        try{new QuakeVM(data);throw new RuntimeException("invalid CRC accepted");}catch(IllegalArgumentException ok){}
+        System.out.println("PASS ABI, spawn parameters, signed branches, state scheduling/callback, reset, bad CRC");
+    }
+}
+

@@ -1,0 +1,68 @@
+/*
+ * QuakeBB -- Java ME source port of id Software's WinQuake.
+ * Copyright (C) 1996-1997 Id Software, Inc.
+ * GPL-2.0-or-later, without warranty. See gnu.txt in the original tree.
+ */
+package quakebb;
+
+import java.io.*;
+/** Host-only tests of the actual QuakeC/Pak path, no map scripts in runtime. */
+public final class QRuns {
+    static void check(boolean ok,String reason){if(!ok)throw new RuntimeException(reason);}
+    static void saveRoundtrip(Pak pak,byte[] progs,QGame before)throws Exception{
+        QSave.Header h=new QSave.Header();
+        h.map=h.comment=before.mapName;h.time=before.time;h.skill=before.skill;
+        for(int i=0;i<64;i++)h.styles[i]=before.lightStyles[i];
+        for(int i=0;i<16;i++)h.spawn[i]=QuakeVM.val(before.parms[i]);
+        byte[] snapshot=new QSave(progs,before.vm).encode(h,before.numEdicts,before.free);
+        QGame after=new QGame(progs);after.pak=pak;
+        h=QSave.header(snapshot);
+        after.load(pak.load("maps/"+h.map+".bsp"),h.map,h.skill);
+        after.numEdicts=new QSave(progs,after.vm).apply(snapshot,after.free);
+        after.time=h.time;
+        for(int i=0;i<64;i++)after.lightStyles[i]=h.styles[i];
+        for(int i=0;i<16;i++)after.parms[i]=QuakeVM.bits(h.spawn[i]);
+        after.prepareAfterSaveLoad();
+        check(after.numEdicts==before.numEdicts,"restore count");
+        check(after.x()==before.x()&&after.y()==before.y()&&after.z()==before.z(),"restore position");
+        check(after.get(1,48)==before.get(1,48)&&after.get(1,58)==before.get(1,58)&&
+              after.get(1,53)==before.get(1,53),"restore inventory");
+        for(int i=0;i<after.numEdicts;i++){
+            if(after.free[i]!=before.free[i])throw new RuntimeException("free table "+i);
+            if(after.free[i])continue;
+            if(!after.text(i,28).equals(before.text(i,28)))throw new RuntimeException("class "+i);
+            if(after.raw(i,44)!=before.raw(i,44))throw new RuntimeException("think "+i);
+        }
+        for(int j=0;j<30;j++)after.frame(.05f,100,0,0,after.yaw(),0,0,0);
+        System.out.println("restore "+h.map+" ok, "+snapshot.length+" bytes");
+    }
+    static void pos(QGame g,int step){
+        System.out.println(step+" t="+g.time+" xyz "+g.x()+" "+g.y()+" "+g.get(1,12)+" "+g.yaw()+
+            " hp "+g.health()+" skill "+g.skill+" next="+g.nextMap+" msg="+g.center);
+    }
+    public static void main(String[] args)throws Exception {
+        Pak p=new Pak(new QGameTest.Disk(args[0]));
+        byte[] progs=p.load("progs.dat");
+        QGame g=new QGame(progs);g.pak=p;g.events=new QGameTest.Events();
+        for(int i=0;i<9;i++){
+            String map=i==0?"start":"e1m"+i;
+            g.load(p.load("maps/"+map+".bsp"),map,1);
+            for(int j=0;j<20;j++)g.frame(.05f,200,0,0,g.yaw(),0,1,0);
+            saveRoundtrip(p,progs,g);
+        }
+        g.load(p.load("maps/start.bsp"),"start",0);
+        for(int i=0;i<300&&g.nextMap==null;i++){
+            float yaw=g.x()<-39?270:g.y()>1620?180:90;
+            g.frame(.05f,200,0,0,yaw,0,0,0);
+            if(i==111)check(g.skill==1,"skill trigger");
+        }
+        check("e1m1".equals(g.nextMap)&&!g.restart,"natural start level exit");
+        g.changeLevel(p.load("maps/e1m1.bsp"),g.nextMap);
+        check(g.skill==1&&g.health()==100&&g.x()==480&&g.y()==-352,"transition");
+        System.out.println("PASS start skill trigger, teleport, step ascent, and ordinary changelevel to "+g.mapName);
+        for(int i=0;i<10;i++)g.frame(.05f,0,0,0,g.yaw(),0,0,0);
+        pos(g,0);
+        p.close();
+    }
+}
+

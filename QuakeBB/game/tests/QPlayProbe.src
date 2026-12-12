@@ -1,0 +1,88 @@
+/*
+ * QuakeBB -- Java ME source port of id Software's WinQuake.
+ * Copyright (C) 1996-1997 Id Software, Inc.
+ * GPL-2.0-or-later, without warranty. See gnu.txt in the original tree.
+ */
+package quakebb;
+
+/**
+ * Desktop input-driven gameplay QA. No position writes, console commands,
+ * world restoration or unpause trickery. Supply waypoints as x,y or x,y,maxTicks[,jumpTick].
+ * Only this test driver knows waypoints; it is not shipped in the game.
+ */
+import java.io.*;
+public final class QPlayProbe {
+    static QGame q;
+    static int step;
+    static int attack;
+    static String state(){
+        return step+" "+Math.round(q.x())+" "+Math.round(q.y())+" "+Math.round(q.get(1,12))+
+            " hp="+(int)q.health()+" ammo="+(int)q.get(1,53)+" kills="+(int)q.vm.f(42)+
+            " it="+(int)q.get(1,58)+" stage="+q.intermission+" next="+q.nextMap;
+    }
+    static void move(float f,float side,float yaw,float pitch,int buttons,int impulse){
+        q.frame(.05f,f,side,0,yaw,pitch,buttons,impulse);step++;
+    }
+    static void target(String arg){
+        if(arg.charAt(0)=='w'){
+            int n=Integer.parseInt(arg.substring(1));
+            for(int i=0;i<n;i++)move(0,0,q.yaw(),0,0,0);return;
+        }
+        if(arg.charAt(0)=='f'){
+            String[] p=arg.substring(1).split(",");
+            int n=Integer.parseInt(p[0]);
+            for(int i=0;i<n;i++)move(0,0,Float.parseFloat(p[1]),Float.parseFloat(p[2]),1,0);
+            return;
+        }
+        if(arg.charAt(0)=='a'){attack=Integer.parseInt(arg.substring(1));return;}
+        String[] s=arg.split(",");
+        float x=Float.parseFloat(s[0]),y=Float.parseFloat(s[1]);
+        int n=s.length>=3?Integer.parseInt(s[2]):100;
+        int jump=s.length>=4?Integer.parseInt(s[3]):-1;
+        for(int i=0;i<n;i++){
+            float dx=x-q.x(),dy=y-q.y(),d=(float)Math.sqrt(dx*dx+dy*dy);
+            if(d<9||q.nextMap!=null||q.intermission>0||q.health()<=0)return;
+            float yaw=(float)(Math.atan2(dy,dx)*180/Math.PI);
+            move(Math.min(320,d*8),0,yaw,0,attack|(i==jump?2:0),0);
+        }
+    }
+    public static void main(String[] args)throws Exception{
+        Pak p=new Pak(new QGameTest.Disk(args[0]));
+        q=new QGame(p.load("progs.dat"));q.pak=p;q.events=new QGameTest.Events();
+        q.load(p.load("maps/"+args[1]+".bsp"),args[1],Integer.parseInt(args[2]));
+        for(int i=0;i<10;i++)move(0,0,q.yaw(),0,0,0);
+        for(int i=3;i<args.length;i++){
+            String arg=args[i];
+            if(arg.startsWith("exit:")){
+                String dest=arg.substring(5);
+                if(!dest.equals(q.nextMap)||q.intermission==0||q.restart||q.health()<=0||q.vm.f(42)<1)
+                    throw new RuntimeException("Expected ordinary level completion to "+dest+"; "+state());
+                System.out.println("Level complete: "+state());
+                q.changeLevel(p.load("maps/"+dest+".bsp"),dest);
+                if(!dest.equals(q.mapName)||q.health()<=0||q.intermission!=0||q.nextMap!=null)
+                    throw new RuntimeException("Bad level transition "+dest);
+                for(int f=0;f<10;f++)move(0,0,q.yaw(),0,0,0);
+                System.out.println("PASS changelevel to "+q.mapName+"; "+state());
+            }else if(arg.equals("info")){
+                for(int e=2;e<q.numEdicts;e++){
+                    if(q.free[e]||q.get(e,9)==0||q.get(e,48)<=0||!q.text(e,28).startsWith("monster"))continue;
+                    float dx=q.get(e,10)-q.x(),dy=q.get(e,11)-q.y(),dz=q.get(e,12)-q.z();
+                    if(dx*dx+dy*dy+dz*dz>600*600)continue;
+                    System.out.println(q.text(e,28)+" "+q.get(e,10)+" "+q.get(e,11)+" "+q.get(e,12)+" seen="+(q.trace(q.x(),q.y(),q.z(),q.get(e,10),q.get(e,11),q.get(e,12),0,1).ent==e)+" yaw="+(int)Math.toDegrees(Math.atan2(dy,dx))+" pitch="+(int)-Math.toDegrees(Math.atan2(dz,Math.sqrt(dx*dx+dy*dy))));
+                }
+            }else if(arg.equals("grid")){
+                for(int y=(int)q.y()+512;y>q.y()-512;y-=32){
+                    System.out.printf("%5d ",y);
+                    for(int x=(int)q.x()-768;x<=q.x()+768;x+=32){
+                        float z=q.get(1,12);
+                        QTrace t=q.sweep(1,x,y,z+18,x,y,z-240,1);
+                        System.out.print(x==(int)q.x()&&y==(int)q.y()?'X':t.startsolid?'#':t.fraction==1?' ':Math.abs(t.z-z)<1?'.':(char)('0'+Math.round((z-t.z)/24)));
+                    }
+                    System.out.println();
+                }
+            }else {target(arg);System.out.println(arg+" => "+state());}
+        }
+        p.close();
+    }
+}
+

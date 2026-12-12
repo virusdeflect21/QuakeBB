@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-or-later. Host/PAK diagnostic only.
+package quakebb;
+
+/** Exercise the actual single-player server, BSP, renderer, model and client
+ * effects with the local shareware PAK. No assets embedded or extracted. */
+public final class QEffectsLive extends QGameEvents {
+    final QEffects fx=new QEffects();
+    int particles,sounds,events;
+    public void particle(float x,float y,float z,float a,float b,float c,int color,int count) {
+        particles++;
+        fx.particle(x,y,z,a,b,c,color,count);
+    }
+    public void tempEntity(int type,int ent,float x,float y,float z,float tx,float ty,float tz,int start,int n) {
+        events++;
+        fx.tempEntity(type,ent,x,y,z,tx,ty,tz,start,n);
+    }
+    public void play(String s,int ent,int ch,float x,float y,float z,float v,float a){sounds++;}
+    static void check(boolean cond,String what){if(!cond) throw new RuntimeException(what);}
+    public static void main(String[] args)throws Exception {
+        Pak pak=new Pak(new DesktopPakSource(args[0]));
+        try { new QEffectsLive().run(pak); }
+        finally {pak.close();}
+    }
+    void run(Pak pak)throws Exception {
+        QGame g=new QGame(pak.load("progs.dat"));
+        g.pak=pak;g.events=this;
+        byte[] pal=pak.load("gfx/palette.lmp"),cm=pak.load("gfx/colormap.lmp");
+        SoftwareRenderer r=new SoftwareRenderer(320,192);
+        int[] rgb=new int[320*240];
+        QView view=new QView();
+        QInput cmd=new QInput();
+        int lit=0,rendered=0,visible=0,syncCases=0;
+        Object[] mdls=new Object[256];
+        for(int map=0;map<9;map++) {
+            String name=map==0?"start":"e1m"+map;
+            byte[] bsp=pak.load("maps/"+name+".bsp");
+            r.load(bsp,pal,cm);
+            fx.reset();
+            g.load(bsp,name,1);
+            for(int i=0;i<mdls.length;i++) {
+                String m=g.models[i];
+                mdls[i]=m!=null&&m.endsWith(".mdl")?(Object)new AliasModel(pak.load(m))
+                    : m!=null&&m.endsWith(".spr")?(Object)new SpriteModel(pak.load(m)):null;
+            }
+            int oldSeed=g.seed;
+            fx.bind(g,mdls);
+            check(oldSeed==g.seed,"animation modified server random stream");
+            for (int e=1;e<g.numEdicts;e++) if(!g.free[e]) {
+                Object m=mdls[(int)g.get(e,0)];
+                boolean st=m instanceof AliasModel ? ((AliasModel)m).randomSync() :
+                    m instanceof SpriteModel && ((SpriteModel)m).randomSync();
+                float phase=fx.syncBase(e);
+                if (st) {
+                    check(phase>=0 && phase<=1 && phase==fx.syncBase(e),"invalid ST_RAND phase");
+                    if (phase!=0) syncCases++;
+                } else check(phase==0,"non-random animation has phase");
+            }
+            cmd.clear();view.reset();view.calc(g,cmd,0);
+            cmd.keyEvent('w',true);
+            int ammo=(int)g.get(1,54),spent=0,grabbed=0;
+            for(int f=0;f<32;f++) {
+                if(f==4) cmd.keyEvent(133,true);
+                if(f==8) cmd.keyEvent(32,true);
+                if(f==10) cmd.keyEvent(32,false);
+                if(f==16) cmd.keyEvent('d',true);
+                if(f==23) cmd.keyEvent(131,true);
+                if(f==25) cmd.keyEvent(133,false);
+                cmd.move(.05f);
+                g.frame(.05f,cmd.forward,cmd.side,cmd.up,cmd.yaw,cmd.pitch,cmd.buttons,cmd.impulse);
+                view.calc(g,cmd,.05f);
+                fx.prepare(r,g,.05f);
+                r.render(rgb,view.x,view.y,view.z,view.pitch,view.yaw,view.roll,g.time);
+                fx.draw(r);
+                view.palette.shift(rgb);
+                if (fx.lightCount()>0) lit++;
+                if (fx.particleCount()>0) visible++;
+                check((int)g.get(1,32)%4<2,"transient effect not cleared");
+                int delta=(int)g.get(1,54)-ammo; ammo+=delta;
+                if (delta<0) spent-=delta; else grabbed+=delta;
+                rendered++;
+            }
+            check(spent>0,"no ammo consumed: "+name+" picked up "+grabbed);
+            System.out.println(name+" health="+g.health()+" spent="+spent+" pickedUp="+grabbed+" pos="+g.x()+","+g.y()+","+g.z());
+        }
+        check(lit>0 && visible>0 && events+particles>0 && sounds>0,"missing live effects");
+        System.out.println("PASS 9 PAK maps "+rendered+" rendered frames, "+lit+" dynamic-light frames, "+visible
+            +" particle-active frames, "+events+" temp events, "+particles+" QC particle events, "+sounds+" sound events");
+        System.out.println("Nonzero ST_RAND phases across map load snapshots: "+syncCases);
+        // The following are deterministic client-level fixtures, NOT additional server events.
+        for(int i=0;i<=13;i++) {
+            fx.reset();fx.bind(g,mdls);
+            fx.tempEntity(i,1,view.x+16,view.y,view.z,view.x+128,view.y+64,view.z+32,42,16);
+            int count=fx.particleCount();
+            check(count==(i==0?10:i==1||i==2||i==8?20:i==3||i==4||i==10?1024:
+                    i==7?30:i==11?896:i==12?512:0),"type "+i+" count "+count);
+            fx.prepare(r,g,.05f);
+            r.render(rgb,view.x,view.y,view.z,view.pitch,view.yaw,view.roll,g.time);
+            fx.draw(r);
+        }
+        fx.reset();fx.bind(g,mdls);
+        for(int k=0;k<4;k++) fx.particle(view.x,view.y,view.z,0,0,0,17,255);
+        check(fx.particleCount()==2048,"pool overflow");
+        for(int k=0;k<15;k++) fx.draw(r);
+        // Repeated draws above use dt=0 after reset and must not age particles.
+        check(fx.particleCount()==2048,"pause changed particle lifetime");
+        for(int k=0;k<60;k++) {fx.prepare(r,g,.1f);fx.draw(r);}
+        check(fx.particleCount()==0,"pool leak");
+        System.out.println("PASS 14 TE dispatch tests and particle saturation, pause, recycle");
+    }
+}

@@ -1,0 +1,77 @@
+/*
+ * QuakeBB -- Java ME source port of id Software's WinQuake.
+ * Copyright (C) 1996-1997 Id Software, Inc.
+ * GPL-2.0-or-later, without warranty. See gnu.txt in the original tree.
+ */
+package quakebb;
+
+import java.io.*;
+/** Host-only parity tests. Requires actual id1/pak0.pak and original-engine TSVs. */
+public final class QGameTest {
+    static final class Disk implements Pak.Source {
+        final RandomAccessFile f;
+        Disk(String path)throws IOException{f=new RandomAccessFile(path,"r");}
+        public int length()throws IOException{return (int)f.length();}
+        public void readFully(int start,byte[] b,int p,int n)throws IOException{f.seek(start);f.readFully(b,p,n);}
+        public void close()throws IOException{f.close();}
+    }
+    static final class Events extends QGameEvents {
+        int played,fx;
+        public void play(String s,int e,int c,float x,float y,float z,float v,float a){played++;}
+        public void tempEntity(int type,int entity,float x,float y,float z,float ex,float ey,float ez,int a,int b){fx++;}
+        public void print(String s){if(s.startsWith("unknown")||s.startsWith("ignored"))System.out.println(s);}
+    }
+    static void check(boolean ok,String reason){if(!ok)throw new RuntimeException(reason);}
+    private static float number(String[] row,int c){return Float.parseFloat(row[c]);}
+    public static void main(String[] args)throws Exception{
+        Pak pak=new Pak(new Disk(args[0]));
+        QGame game=new QGame(pak.load("progs.dat"));
+        game.pak=pak;
+        Events events=new Events();game.events=events;
+        BufferedReader in=new BufferedReader(new FileReader(args[1]));
+        in.readLine();
+        int total=0,pass=0,starts=0;
+        String line;
+        QView view=new QView();QInput input=new QInput();
+        float yaw=0,maxError=0;
+        while((line=in.readLine())!=null){
+            String[] row=line.split("\t");
+            int step=Integer.parseInt(row[1]);
+            if(step==0){
+                game.load(pak.load("maps/"+row[0]+".bsp"),row[0],1);
+                yaw=game.yaw();view.reset();input.clear();view.calc(game,input,0);
+                System.out.println(row[0]+" ("+game.get(1,10)+","+game.get(1,11)+","+game.get(1,12)+") yaw="+yaw+" edicts="+game.numEdicts+" unknown="+game.unknown+" spawn="+game.spawned+" inhibited="+game.inhibited+" static="+game.numStatics+" opcodes="+game.vm.instructions+" hp="+game.health());
+                check(yaw==number(row,13),"spawn yaw");
+                check(game.get(1,58)==number(row,21)&&game.get(1,53)==number(row,22),"inventory");
+                starts++;
+            }else{
+                input.forward=number(row,5);
+                game.frame(.05f,input.forward,0,0,input.yaw,input.pitch,0,0);
+                view.calc(game,input,.05f);
+            }
+            float delta=0;
+            for(int k=0;k<3;k++){
+                delta=Math.max(delta,Math.abs(game.get(1,10+k)-number(row,6+k)));
+                delta=Math.max(delta,Math.abs(game.get(1,16+k)-number(row,9+k)));
+            }
+            if(step==0)check(delta<.001f,"spawn xyz");
+            if(delta<.001f)pass++;else if(total-pass<8)System.out.println("DIFF "+row[0]+":"+step+" pos="+game.x()+","+game.y()+","+game.get(1,12)+" pitch="+game.pitch()+" vs "+number(row,15)+" delta="+delta);
+            if(step==100)System.out.println("walk end "+game.x()+" "+game.y()+" "+game.get(1,12)+" hp="+game.health());
+            maxError=Math.max(maxError,delta);total++;
+        }
+        in.close();
+        System.out.println("spawn "+starts+"/9, xyz+velocity within .001 "+pass+"/"+total+" worst="+maxError);
+        for(int i=0;i<9;i++){
+            String map=i==0?"start":"e1m"+i;
+            game.load(pak.load("maps/"+map+".bsp"),map,1);yaw=game.yaw();
+            for(int j=0;j<200;j++){
+                game.frame(.05f,j<120?200:0,j>=120?100:0,0,yaw,0,j%8==1?3:1,0);
+                if(game.nextMap!=null)break;
+            }
+            System.out.println("stress "+map+" health "+game.health()+" ammo="+game.get(1,53)+" kills="+game.vm.f(42)+" sounds="+events.played+" effects="+events.fx+" nextMap="+game.nextMap);
+        }
+        pak.close();
+        check(starts==9&&pass==total,"parity failure");
+    }
+}
+

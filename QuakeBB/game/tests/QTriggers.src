@@ -1,0 +1,68 @@
+/*
+ * QuakeBB -- Java ME source port of id Software's WinQuake.
+ * Copyright (C) 1996-1997 Id Software, Inc.
+ * GPL-2.0-or-later, without warranty. See gnu.txt in the original tree.
+ */
+package quakebb;
+
+/**
+ * Host-only scenario tests. Deliberately place the player inside trigger
+ * bounds to isolate map script behavior. NOT a normal playthrough.
+ */
+public final class QTriggers {
+    public static void main(String[] args)throws Exception{
+        Pak p=new Pak(new QGameTest.Disk(args[0]));
+        QGame q=new QGame(p.load("progs.dat"));q.pak=p;
+        q.events=new QGameTest.Events();
+        int exits=0,n=0,secrets=0,ns=0,skillStarts=0;
+        for(int i=0;i<=8;i++){
+            String name=i==0?"start":"e1m"+i;
+            byte[] b=p.load("maps/"+name+".bsp");
+            for(int k=0;k<4;k++){
+                q.load(b,name,k);
+                if(q.health()!=100||q.unknown!=0)throw new RuntimeException("bad spawn "+name+" skill "+k);
+                for(int f=0;f<8;f++)q.frame(.05f,0,0,0,q.yaw(),0,0,0);
+                skillStarts++;
+            }
+            q.setSeed(1);q.load(b,name,1);
+            int count=q.numEdicts;
+            for(int e=2;e<count;e++){
+                if(q.free[e])continue;
+                String type=q.text(e,28);
+                boolean exit=type.equals("trigger_changelevel");
+                if(!exit&&!type.equals("trigger_secret"))continue;
+                String dst=exit?q.text(e,q.vm.field("map")):"";
+                if(exit&&!p.has("maps/"+dst+".bsp"))continue;
+                int trigger=e;
+                String model=q.text(e,29);
+                float sx=(q.get(e,1)+q.get(e,4))*.5f;
+                float sy=(q.get(e,2)+q.get(e,5))*.5f;
+                float sz=(q.get(e,3)+q.get(e,6))*.5f;
+                int before=(int)q.vm.f(41);
+                q.vector(1,10,sx,sy,sz);
+                q.link(1,true);
+                if(exit){
+                    n++;
+                    int stage=0;
+                    for(int k=0;k<420&&q.nextMap==null;k++){
+                        q.frame(.05f,0,0,0,q.yaw(),0,k%11==0?1:0,0);
+                        stage=Math.max(stage,q.intermission);
+                    }
+                    boolean ok=dst.equals(q.nextMap);
+                    if(ok)exits++;
+                    System.out.println("fixture "+name+" #"+trigger+" -> "+dst+" actual="+q.nextMap+" stage="+stage+" ok="+ok);
+                    if(ok)q.changeLevel(p.load("maps/"+dst+".bsp"),dst);
+                }else{
+                    ns++;
+                    if(q.vm.f(41)==before+1)secrets++;
+                    else System.out.println("secret not active "+name+" #"+e+" touch="+q.raw(e,42)+" targetname="+q.text(e,91));
+                }
+                q.setSeed(1);q.load(b,name,1);
+            }
+        }
+        p.close();
+        System.out.println("Spawn+8 ticks "+skillStarts+"; trigger fixtures: exits "+exits+"/"+n+", secrets "+secrets+"/"+ns);
+        if(exits!=n||n!=10||ns!=26||ns!=secrets||skillStarts!=36)throw new RuntimeException("exit or skill count");
+    }
+}
+
